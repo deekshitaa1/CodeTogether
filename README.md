@@ -41,17 +41,21 @@ Create a room, invite collaborators, edit code together, discuss a solution, and
 
 ## 04 / The workspace
 
+
+
 ### Collaborative coding room
-- Monaco Editor provides the in-browser coding experience.
-- Code changes are sent through Socket.IO and broadcast to other participants in the room.
-- The host controls editing permissions.
-- Chat and a floating video-call panel keep collaboration close to the code.
+- **Monaco Editor** provides the in-browser coding experience.
+- **Yjs** powers real-time collaborative editing using CRDTs, allowing multiple participants to edit the same code simultaneously while automatically merging concurrent changes.
+- **Socket.IO** handles communication between participants by transporting and broadcasting Yjs document updates across the room.
+- The host controls editing permissions and manages participant access.
+- Chat and a floating video-call panel keep collaboration and communication close to the code.
 
 ### Classroom
-- A teacher creates a classroom and shares its invitation code.
-- The teacher has a separate private code area and can publish code to students.
-- Students edit their own code, update a learning status, and write personal notes.
-- Teachers can monitor student work from the classroom view.
+- A teacher creates a classroom and shares its invitation code with students.
+- The teacher has a separate private code workspace and can publish code to students.
+- Students edit their own code, update their learning status, and write personal notes.
+- Teachers can monitor student progress and code submissions from the classroom view.
+- Yjs can also support real-time collaborative editing when teachers and students work together on shared code.
 
 ### Code execution
 
