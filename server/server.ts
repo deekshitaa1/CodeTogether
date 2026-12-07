@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { randomBytes } from "node:crypto";
 import { Server, type Socket } from "socket.io";
 import Docker from "dockerode";
+import { initializeDatabase, checkDatabaseConnection, pool } from "./db";
 
 const app = express();
 const httpServer = createServer(app);
@@ -14,6 +15,7 @@ const allowedOrigins = [
   "http://localhost:5173",
   "http://localhost:5174",
   "http://localhost:5175",
+  "https://codetogether-2-v22l.onrender.com",
   ...(process.env.FRONTEND_URL ? [process.env.FRONTEND_URL.replace(/\/$/, "")] : []),
 ];
 
@@ -70,6 +72,128 @@ const classroomMembership = new Map<
   { classroomId: string; role: "teacher" | "student" }
 >();
 
+type WorkspaceFileName = "main.ts" | "README.md" | "package.json";
+
+const WORKSPACE_FILE_NAMES: WorkspaceFileName[] = [
+  "main.ts",
+  "README.md",
+  "package.json",
+];
+
+async function loadWorkspaceFiles(
+  roomId: string,
+  initialFiles: unknown,
+): Promise<Record<WorkspaceFileName, string>> {
+  const client = await pool.connect();
+
+  try {
+    await client.query("BEGIN");
+
+    const workspaceResult = await client.query<{ id: string }>(
+      `
+        INSERT INTO workspaces (room_id)
+        VALUES ($1)
+        ON CONFLICT (room_id)
+        DO UPDATE SET updated_at = NOW()
+        RETURNING id
+      `,
+      [roomId],
+    );
+
+    const workspaceId = workspaceResult.rows[0]?.id;
+
+    if (!workspaceId) {
+      throw new Error("Could not create or retrieve workspace.");
+    }
+
+    const suppliedFiles =
+      initialFiles &&
+      typeof initialFiles === "object" &&
+      !Array.isArray(initialFiles)
+        ? (initialFiles as Record<string, unknown>)
+        : {};
+
+    for (const fileName of WORKSPACE_FILE_NAMES) {
+      const content = suppliedFiles[fileName];
+
+      if (typeof content !== "string" || content.length > 500_000) {
+        continue;
+      }
+
+      await client.query(
+        `
+          INSERT INTO workspace_files
+            (workspace_id, file_path, content, version)
+          VALUES ($1, $2, $3, 1)
+          ON CONFLICT (workspace_id, file_path) DO NOTHING
+        `,
+        [workspaceId, fileName, content],
+      );
+    }
+
+    const filesResult = await client.query<{
+      file_path: string;
+      content: string;
+    }>(
+      `
+        SELECT file_path, content
+        FROM workspace_files
+        WHERE workspace_id = $1
+      `,
+      [workspaceId],
+    );
+
+    const files = {} as Record<WorkspaceFileName, string>;
+
+    for (const row of filesResult.rows) {
+      if (WORKSPACE_FILE_NAMES.includes(row.file_path as WorkspaceFileName)) {
+        files[row.file_path as WorkspaceFileName] = row.content;
+      }
+    }
+
+    await client.query("COMMIT");
+    return files;
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+async function persistWorkspaceFile(
+  roomId: string,
+  fileName: WorkspaceFileName,
+  content: string,
+): Promise<string> {
+  const result = await pool.query<{ version: string }>(
+    `
+      INSERT INTO workspace_files
+        (workspace_id, file_path, content, version)
+      SELECT id, $2, $3, 1
+      FROM workspaces
+      WHERE room_id = $1
+      ON CONFLICT (workspace_id, file_path)
+      DO UPDATE SET
+        content = EXCLUDED.content,
+        version = workspace_files.version + 1,
+        updated_at = NOW()
+      RETURNING version
+    `,
+    [roomId, fileName, content],
+  );
+
+  if (!result.rows[0]) {
+    throw new Error("Workspace does not exist in the database.");
+  }
+
+  await pool.query(
+    "UPDATE workspaces SET updated_at = NOW() WHERE room_id = $1",
+    [roomId],
+  );
+
+  return result.rows[0].version;
+}
 const io = new Server(httpServer, {
   cors: { origin: allowedOrigins, methods: ["GET", "POST"] },
 });
@@ -82,8 +206,22 @@ app.get("/", (_req, res) => {
   });
 });
 
-app.get("/health", (_req, res) => {
-  res.json({ status: "ok" });
+app.get("/health", async (_req, res) => {
+  try {
+    await checkDatabaseConnection();
+
+    res.status(200).json({
+      status: "ok",
+      database: "connected",
+    });
+  } catch (error) {
+    console.error("Health check database failure:", error);
+
+    res.status(503).json({
+      status: "error",
+      database: "disconnected",
+    });
+  }
 });
 
 
@@ -317,7 +455,7 @@ io.on("connection", (socket) => {
   console.log("Connected:", socket.id);
 
   // Existing shared CodeSync room.
-  socket.on("room:join", (payload, callback) => {
+  socket.on("room:join", async (payload, callback) => {
     if (typeof payload?.roomId !== "string") {
       callback?.({ ok: false, error: "Enter a valid room name." });
       return;
@@ -334,42 +472,59 @@ io.on("connection", (socket) => {
       return;
     }
 
-    removeParticipant(socket);
+    try {
+      // Load saved files and seed only files that do not exist yet.
+      const files = await loadWorkspaceFiles(roomId, payload?.files);
 
-    let room = rooms.get(roomId);
-    if (!room) {
-      room = {
-        code: "",
-        participants: new Map(),
-        callParticipants: new Set(),
-        hostId: socket.id,
-        editorId: socket.id,
-        editMode: "host",
-      };
-      rooms.set(roomId, room);
+      removeParticipant(socket);
+
+      let room = rooms.get(roomId);
+
+      if (!room) {
+        room = {
+          code: "",
+          participants: new Map(),
+          callParticipants: new Set(),
+          hostId: socket.id,
+          editorId: socket.id,
+          editMode: "host",
+        };
+        rooms.set(roomId, room);
+      }
+
+      // Keep the legacy in-memory code field aligned with main.ts.
+      room.code = files["main.ts"] ?? "";
+
+      room.participants.set(socket.id, { id: socket.id, name });
+      socketRooms.set(socket.id, roomId);
+      socket.join(roomId);
+
+      callback?.({
+        ok: true,
+        participants: Array.from(room.participants.values()),
+        files,
+        code: room.code,
+      });
+
+      io.to(roomId).emit(
+        "room:participants",
+        Array.from(room.participants.values()),
+      );
+
+      sendPermissions(roomId);
+
+      socket.to(roomId).emit("room:user-joined", {
+        id: socket.id,
+        name,
+      });
+    } catch (error) {
+      console.error("Failed to load workspace:", error);
+      callback?.({
+        ok: false,
+        error: "Unable to load this workspace from the database. Please try again.",
+      });
     }
-
-    room.participants.set(socket.id, { id: socket.id, name });
-    socketRooms.set(socket.id, roomId);
-    socket.join(roomId);
-
-    callback?.({
-      ok: true,
-      participants: Array.from(room.participants.values()),
-      code: room.code,
-    });
-
-    io.to(roomId).emit(
-      "room:participants",
-      Array.from(room.participants.values()),
-    );
-    sendPermissions(roomId);
-    socket.to(roomId).emit("room:user-joined", {
-      id: socket.id,
-      name,
-    });
   });
-
   // ---------------- WEBRTC ROOM SIGNALING ----------------
   socket.on("call:join", () => {
     const roomId = socketRooms.get(socket.id);
@@ -476,36 +631,67 @@ io.on("connection", (socket) => {
       Array.from(room.callParticipants),
     );
   });
-  socket.on("code:update", (payload: { code?: string }) => {
-    const roomId = socketRooms.get(socket.id);
-    const room = roomId ? rooms.get(roomId) : undefined;
+  socket.on(
+    "code:update",
+    async (payload: { code?: string; file?: string }) => {
+      const roomId = socketRooms.get(socket.id);
+      const room = roomId ? rooms.get(roomId) : undefined;
 
-    if (
-      !room ||
-      typeof payload?.code !== "string" ||
-      payload.code.length > 500_000
-    ) return;
+      if (
+        !room ||
+        !roomId ||
+        typeof payload?.code !== "string" ||
+        payload.code.length > 500_000
+      ) return;
 
-    const canEdit =
-      room.editMode === "everyone" ||
-      socket.id === room.editorId ||
-      socket.id === room.hostId;
+      const fileName =
+        typeof payload.file === "string" ? payload.file : "main.ts";
 
-    if (!canEdit) {
-      socket.emit("code:update:rejected", {
-        reason: "You do not currently have editing permission.",
-      });
-      if (roomId) sendPermissions(roomId);
-      return;
-    }
+      if (!WORKSPACE_FILE_NAMES.includes(fileName as WorkspaceFileName)) {
+        socket.emit("code:update:rejected", {
+          reason: "Invalid workspace file.",
+        });
+        return;
+      }
 
-    room.code = payload.code;
-    socket.to(roomId!).emit("code:update", {
-      code: payload.code,
-      senderId: socket.id,
-    });
-  });
+      const canEdit =
+        room.editMode === "everyone" ||
+        socket.id === room.editorId ||
+        socket.id === room.hostId;
 
+      if (!canEdit) {
+        socket.emit("code:update:rejected", {
+          reason: "You do not currently have editing permission.",
+        });
+        sendPermissions(roomId);
+        return;
+      }
+
+      try {
+        const version = await persistWorkspaceFile(
+          roomId,
+          fileName as WorkspaceFileName,
+          payload.code,
+        );
+
+        if (fileName === "main.ts") {
+          room.code = payload.code;
+        }
+
+        socket.to(roomId).emit("code:update", {
+          code: payload.code,
+          file: fileName,
+          senderId: socket.id,
+          version,
+        });
+      } catch (error) {
+        console.error("Failed to save workspace file:", error);
+        socket.emit("code:update:error", {
+          message: "Could not save this file. Your change was not synchronized.",
+        });
+      }
+    },
+  );
   socket.on(
     "room:control:set",
     (payload: { mode?: EditMode; editorId?: string }) => {
@@ -1050,7 +1236,22 @@ io.on("connection", (socket) => {
   });
 });
 
-httpServer.listen(PORT, () => {
-  console.log(`CodeSync server running at http://localhost:${PORT}`);
+async function startServer() {
+  await initializeDatabase();
+
+  const databaseInfo = await checkDatabaseConnection();
+  console.log(
+    `Connected to PostgreSQL database: ${databaseInfo.database_name}`
+  );
+
+  httpServer.listen(PORT, () => {
+    console.log(`CodeSync server running at http://localhost:${PORT}`);
+  });
+}
+
+startServer().catch(async (error) => {
+  console.error("Server startup failed:", error);
+  await pool.end();
+  process.exit(1);
 });
 

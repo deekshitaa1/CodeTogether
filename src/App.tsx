@@ -531,12 +531,19 @@ export default function App() {
     };
   }, [terminalOpen]);
 
-  const applyIncomingCode = useCallback((incoming: string) => {
-    if (incoming === currentCodeRef.current) return;
-    currentCodeRef.current = incoming;
-    const file = currentFileRef.current;
-    setFileContents((previous) => ({ ...previous, [file]: incoming }));
-  }, []);
+  const applyIncomingCode = useCallback(
+    (file: FileName, incoming: string) => {
+      setFileContents((previous) => {
+        if (previous[file] === incoming) return previous;
+        return { ...previous, [file]: incoming };
+      });
+
+      if (currentFileRef.current === file) {
+        currentCodeRef.current = incoming;
+      }
+    },
+    [],
+  );
 
   function createPeerConnection(peerId: string) {
     const existing = peerConnectionsRef.current.get(peerId);
@@ -713,26 +720,34 @@ export default function App() {
       setConnectionStatus("Joining room");
       socket.emit(
         "room:join",
-        { roomId: workspace, name: displayName.trim() || "Guest" },
+        {
+          roomId: workspace,
+          name: displayName.trim() || "Guest",
+          files: latestFilesRef.current,
+        },
         (result: {
           ok: boolean;
           error?: string;
           participants?: Participant[];
-          code?: string;
+          files?: Partial<Record<FileName, string>>;
         }) => {
           if (!result?.ok) {
             setConnectionStatus("Join failed");
             setNotice(result?.error || "Unable to join this room.");
             return;
           }
+
           setConnectionStatus("Connected");
           setParticipants(result.participants || []);
-          if (typeof result.code === "string" && result.code.length > 0) {
-            applyIncomingCode(result.code);
-          } else {
-            // Seed a newly created in-memory room with the current file's contents.
-            socket.emit("code:update", { code: latestFilesRef.current[currentFileRef.current] });
-          }
+
+          const loadedFiles: Record<FileName, string> = {
+            ...starterFiles,
+            ...(result.files || {}),
+          };
+
+          latestFilesRef.current = loadedFiles;
+          setFileContents(loadedFiles);
+          currentCodeRef.current = loadedFiles[currentFileRef.current];
         },
       );
     });
@@ -745,7 +760,14 @@ export default function App() {
     socket.on("room:participants", (list: Participant[]) => setParticipants(list));
     socket.on("room:permissions", (next: RoomPermissions) => setPermissions(next));
     socket.on("code:update", (payload: { code?: string; file?: FileName }) => {
-      if (typeof payload?.code === "string") applyIncomingCode(payload.code);
+      const validFiles: FileName[] = ["main.ts", "README.md", "package.json"];
+
+      if (
+        typeof payload?.code === "string" &&
+        validFiles.includes(payload.file as FileName)
+      ) {
+        applyIncomingCode(payload.file as FileName, payload.code);
+      }
     });
     socket.on("code:update:rejected", (payload: { reason?: string }) => {
       setNotice(payload?.reason || "You do not have editing control.");
@@ -1014,7 +1036,11 @@ export default function App() {
       return;
     }
     currentCodeRef.current = nextCode;
-    setFileContents((previous) => ({ ...previous, [activeFile]: nextCode }));
+    setFileContents((previous) => {
+      const updated = { ...previous, [activeFile]: nextCode };
+      latestFilesRef.current = updated;
+      return updated;
+    });
     socketRef.current?.emit("code:update", { code: nextCode, file: activeFile });
   }
 
@@ -1039,9 +1065,6 @@ export default function App() {
     setActiveFile(file);
     currentFileRef.current = file;
     currentCodeRef.current = fileContents[file];
-    // The current backend synchronizes one shared text buffer per room, not separate files.
-    // File selection therefore changes the local starter-file view; edits to the selected file sync as text.
-    if (permissions?.canEdit) socketRef.current?.emit("code:update", { code: fileContents[file], file });
   }
 
   function sendChat(event: FormEvent<HTMLFormElement>) {
