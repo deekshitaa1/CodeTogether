@@ -42,20 +42,21 @@ Create a room, invite collaborators, edit code together, discuss a solution, and
 ## 04 / The workspace
 
 
+## 04 / The workspace
 
 ### Collaborative coding room
-- **Monaco Editor** provides the in-browser coding experience.
-- **Yjs** powers real-time collaborative editing using CRDTs, allowing multiple participants to edit the same code simultaneously while automatically merging concurrent changes.
-- **Socket.IO** handles communication between participants by transporting and broadcasting Yjs document updates across the room.
-- The host controls editing permissions and manages participant access.
-- Chat and a floating video-call panel keep collaboration and communication close to the code.
+- **Monaco Editor — Done:** Provides the in-browser coding experience.
+- **Socket.IO collaboration — Done:** Sends code changes to other participants in the same room.
+- **Editing permissions — Done:** The host controls who can edit shared code.
+- **Chat and video calling — Done:** Keep communication close to the coding workspace.
+- **PostgreSQL persistence — Done:** Workspace files are saved and restored when participants rejoin.
+- **Yjs CRDT integration — In progress:** Yjs backend update handling and database state persistence are implemented. Frontend Monaco binding and end-to-end collaborative conflict resolution are still pending. Once completed, Yjs will support more reliable simultaneous editing without relying on last-write-wins updates.
 
 ### Classroom
-- A teacher creates a classroom and shares its invitation code with students.
-- The teacher has a separate private code workspace and can publish code to students.
-- Students edit their own code, update their learning status, and write personal notes.
-- Teachers can monitor student progress and code submissions from the classroom view.
-- Yjs can also support real-time collaborative editing when teachers and students work together on shared code.
+- **Classroom creation — Done:** A teacher creates a classroom and shares its invitation code.
+- **Teacher workspace — Done:** Teachers have a separate private coding area and can publish code to students.
+- **Student workspace — Done:** Students can edit their own code, update their learning status, and write personal notes.
+- **Classroom monitoring — Done:** Teachers can monitor student work from the classroom view.
 
 ### Code execution
 
