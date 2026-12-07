@@ -156,20 +156,9 @@ Open the local URL printed by Vite. Keep both processes running.
 npm run build
 ```
 
-## 09 / Current boundaries
 
-This section documents the current implementation rather than implying features that are not yet present.
 
-- **In-memory state:** room, participant, and classroom state is held in backend memory, not a database. A backend or service restart can clear active state and classroom data.
-- **No persistent project storage:** rooms start with a small set of starter files; full cloud file management and persistent project storage are not implemented.
-- **Execution scope:** Python and Java are supported in the main shared workspace.
-- **Output visibility:** execution output is local to the participant who runs the code; it is not automatically broadcast to everyone in the room.
-- **External Java dependency:** Java execution depends on the configured OnlineCompiler service and its availability/limits.
-- **Browser Python dependency:** Pyodide must load successfully from its CDN.
-- **Authentication:** room names are used to join rooms; a full user-account and authentication system is not currently provided. Do not use rooms for confidential code or sensitive information.
-- **WebRTC requirements:** camera and microphone permissions are required; restrictive networks or browser settings may affect calls.
-- **Hosting:** free Render services may sleep after inactivity, so the first request can take longer while a service wakes up.
-
+-
 ## 10 / Where it fits
 
 - **Classrooms and labs** — demonstrate code and let students practise independently.
